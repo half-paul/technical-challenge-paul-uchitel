@@ -1,0 +1,50 @@
+query,relevant,partial,exclude,note
+keyboard,keyboard,,"stand|cover|tray|bench|brush|sticker|wrist|rest|gel|light|pedal|bag|case|tshirt|cleaning|dust",computer and musical keyboards both count until the merchant says which dominates
+phone case,"(phone|iphone|pixel|galaxy|samsung).*\bcase\b|\bcase\b.*(iphone|pixel|galaxy|samsung)",,"gift card",
+red shoes,"^(?=.*\bred\b)(?=.*(shoe|sneaker|loafer|boot|sandal|espadrille|slipper|clog|flat|heel|mule))","^(?=.*\bred\b)(?=.*lace)","horn|rack|polish|insole|socks",red laces are an accessory: partly relevant
+couch,"couch|sofa|sectional|loveseat|futon",,"cover|protector|cushion|cleaner|table|throw|pillow",
+usb c cable,"usb[- ]?c.*cable|cable.*usb[- ]?c|type-c.*cable",,,
+tshirt,"t-?shirt|\btee\b",,"dress|hoodie",
+apple,"^apple\b",apple watch|airtag,"corer|cider|slicer|scented",Apple-brand products; accessories for them are partly relevant
+wireless keyboard,"^(?=.*(wireless|bluetooth))(?=.*keyboard)",,"stand|cover|tray|wrist|rest|lamp",
+water bottle,"bottle",,"hot water|brush|cleaning|wine|spray|baby|sparkling",a hot-water bottle is a heating product
+running shoes,"running shoe|running sneaker|trail run",,"lace|insole|sock",
+case,"\bcase\b",,"case of \d|gift card|pillow case",
+sofa,"couch|sofa|sectional|loveseat|futon",,"cover|protector|cushion|cleaner|table|throw|pillow",
+headphones,"headphone|earbud|earphone",,"headphone stand|headphone hook|cleaning|\bpen\b|adapter|ear tips",
+t shirt,"t-?shirt|\btee\b",,"dress|hoodie",
+iphone 15 case,"^(?=.*iphone[\d\s/]*\b15\b)(?=.*\bcase\b)",,"screen protector",
+socks,"\bsocks?\b",,,
+steel,"steel",,"steel blue",material query
+gift for dad,"dad|father|for him|men's .*gift|grill master gift",,,
+charger,"charger|charging (pad|station|stand|dock)",,"cable",
+black t shirt,"^(?=.*black)(?=.*(t-?shirt|\btee\b))","t-?shirt|\btee\b","hoodie|dress",other colours are partly relevant
+keybaord,keyboard,,"stand|cover|tray|bench|brush|sticker|wrist|rest|gel|light|pedal|bag|case|tshirt|cleaning|dust",
+light,"\blights?\b|lamp|bulb",,"light (blue|oak|grey|gray|pink|filtering|brown)|lightning|light-up|switch|sheet|lightweight",
+bed,"\bbed\b|bed frame",,"sheet|skirt|pillow|cover|bedside|spread|rail|tray|crate bed mat",people and pet beds both count until the merchant says otherwise
+mechanical keyboard,"^(?=.*mechanical)(?=.*keyboard)",keyboard kit,"stand|cover|tray|wrist|rest|brush|mechanical feel",
+mouse,"\bmouse\b",,"pad|mat|bungee|wrist|rest|trap",
+earbuds,"earbud|earphone|airpod",,"cleaning|\bpen\b|ear tips|replacement",
+desk,"\bdesk\b",,"desk (mat|lamp|organi[sz]er|pad|shelf|riser|clamp|fan|chair|tidy)|under-desk|mat -",
+chair,"\bchair\b",,"cover|mat|cushion|wheel|caster|riser|\bpad\b",
+watch,"\bwatch\b",,"watch strap|\bband\b|\bloop\b|watch case|charger|stand|protector|airtag|winder|box|for apple watch",
+piano,"piano",,"stand|light|bench|sticker|cover|book|pedal|adapter",
+white chair,"^(?=.*white)(?=.*\bchair\b)","\bchair\b","cover|mat|cushion",the store has no white chair: other chairs are partly relevant
+lamp,"\blamp\b",,"shade|bulb",
+red,"\bred\b",,,colour query
+gift card,"gift card",,,
+sneakers,"sneaker|trainer|running shoe",,"lace|insole|sock",
+bookcase,"bookcase|bookshelf|book shelf",,,
+backpack,"backpack",,,
+airpods,"airpod","earbud|earphone","cleaning|\bpen\b|ear tips",the store sells no AirPods: other earbuds are partly relevant
+wireless charger,"^(?!.*lamp)(?=.*wireless)(?=.*charg)","lamp with wireless",,
+steel keyboard,"^(?=.*steel)(?=.*keyboard)",,"tray|stand|cover",
+dog bed,"(dog|pet) bed",crate bed mat|cat bed,"cover",
+mouse pad,"mouse ?pad|mouse mat",desk mat,,
+boots,"\bboots?\b",,"tray|jack|shoe horn",
+4k monitor,"^(?=.*4k)(?=.*monitor)",monitor,"arm|stand|light",
+switch,"switch",,"opener|carrying case|lube|puller|tester|for nintendo",any product that is a switch
+cheap headphones,"headphone|earbud|earphone",,"headphone stand|headphone hook|cleaning|\bpen\b|adapter|ear tips",price is not judged here
+psr-e373,"yamaha psr-e373",psr-e373,,
+waterproof backpack,"^(?=.*waterproof)(?=.*backpack)",backpack,,the store has no waterproof backpack: other backpacks are partly relevant
+grill gift,"grill.*gift|gift.*grill",grill,,

@@ -4,7 +4,7 @@ import sys
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from search import Index, info_page, load, search, stem, tokenize
+from search import Index, head_term, info_page, load, parse, search, search_ids, stem, tokenize
 
 IDX = load()
 
@@ -34,6 +34,16 @@ class TestAnalysis(unittest.TestCase):
     def test_t_shirt_spellings_are_one_token(self):
         for s in ("t-shirt", "t shirt", "T-Shirts", "tshirt"):
             self.assertEqual(tokenize(s), ["tshirt"], s)
+
+    def test_title_head_skips_numbers(self):
+        self.assertEqual(head_term("Gift Card $10"), "card")
+        self.assertEqual(head_term("Corner Couch with Storage - Sand"), "couch")
+
+    def test_query_head(self):
+        for q, head in [("large desk", "desk"), ("red shoes for women", "shoes"),
+                        ("shoes size 10", "shoes"), ("lamp under 100", "lamp"),
+                        ("keyboard for ipad", "keyboard"), ("under 50", None)]:
+            self.assertEqual(parse(q).head, head, q)
 
 
 class TestSmallIndex(unittest.TestCase):
@@ -76,6 +86,44 @@ class TestSmallIndex(unittest.TestCase):
         self.assertNotIn(3, self.run_q("red shoes"))
 
 
+class TestFallbackAndTypos(unittest.TestCase):
+    """Partial matches must keep the noun; typo fixes must not invent products."""
+
+    def setUp(self):
+        self.idx = Index([
+            product(1, "Calming Dog Bed - Large", tags=["large"], sales_30d=900),
+            product(2, "Writing Desk"),
+            product(3, "Gift Card $10", sales_30d=900),
+            product(4, "Running Shoes"),
+            product(5, "Leather Wallet"),
+            product(6, "Wall Clock"),
+            product(7, "Wall Shelf"),
+            product(8, "Balance Bike"),
+        ])
+
+    def run_q(self, q):
+        return [p["id"] for p in search(self.idx, q)]
+
+    def test_modifier_alone_never_matches(self):
+        self.assertEqual(self.run_q("large desk"), [2])
+
+    def test_number_does_not_outrank_noun(self):
+        self.assertEqual(self.run_q("shoes size 10"), [4])
+
+    def test_missing_noun_means_no_results(self):
+        self.assertEqual(self.run_q("large fryer"), [])
+
+    def test_equally_close_fixes_let_other_words_decide(self):
+        # "wallt" is one letter from both "wall" (more common) and "wallet".
+        self.assertEqual(self.run_q("leather wallt")[0], 5)
+
+    def test_short_word_is_not_swapped_for_another_word(self):
+        self.assertEqual(self.run_q("nike"), [])
+
+    def test_transposed_short_word_is_fixed(self):
+        self.assertEqual(self.run_q("bkie"), [8])
+
+
 class TestRealCatalog(unittest.TestCase):
     def test_typos_are_corrected(self):
         for typo in ("keybaord", "keybooard", "keybaoord", "couhc"):
@@ -92,8 +140,28 @@ class TestRealCatalog(unittest.TestCase):
         self.assertGreater(len(ids("phone case")), 50)
 
     def test_keyboard_top_results_are_keyboards(self):
-        for t in titles("keyboard", 5):
-            self.assertTrue(t.lower().split(" - ")[0].endswith("keyboard") or "Keyboard " in t, t)
+        top = search(IDX, "keyboard")[:5]
+        self.assertEqual(len(top), 5)
+        for p in top:
+            self.assertEqual(IDX.heads[p["id"]], "keyboard", p["title"])
+
+    def test_partial_matches_keep_the_noun(self):
+        for q, noun in [("large desk", "desk"), ("black keycaps", "keycap"), ("shoes size 10", "shoe")]:
+            top = search(IDX, q)[:5]
+            self.assertTrue(top, q)
+            for p in top:
+                self.assertIn(noun, p["title"].lower(), q)
+
+    def test_products_the_store_does_not_sell_find_nothing(self):
+        # camp stove: the only one is a draft.
+        for q in ("nike", "printer", "air fryer", "camp stove"):
+            self.assertEqual(ids(q), [], q)
+
+    def test_typo_with_context(self):
+        self.assertIn("Leash", titles("dog lesh", 1)[0])
+
+    def test_run_together_word_equals_spaced(self):
+        self.assertEqual(ids("whitechair"), ids("white chair"))
 
     def test_price_phrase(self):
         r = search(IDX, "lamp under 100")
@@ -103,6 +171,25 @@ class TestRealCatalog(unittest.TestCase):
     def test_price_phrase_attached_number(self):
         self.assertEqual(ids("under50"), ids("under 50"))
 
+    def test_capitalised_queries_match_lowercase(self):
+        self.assertEqual(ids("Lamp Under 50"), ids("lamp under 50"))
+        self.assertEqual(ids("T Shirt"), ids("t shirt"))
+
+    def test_price_phrase_with_dollar_sign(self):
+        r = search(IDX, "red shoes under $50")
+        self.assertTrue(r)
+        self.assertTrue(all(p["price"] <= 50 for p in r))
+        self.assertEqual(ids("red shoes under $50"), ids("red shoes under 50"))
+
+    def test_dangling_price_word_is_ignored(self):
+        # An unquoted "$50" in a shell disappears, leaving "under" at the end.
+        self.assertEqual(ids("red shoes under"), ids("red shoes"))
+        self.assertEqual(ids("lamp below $"), ids("lamp"))
+
+    def test_max_and_min_are_not_price_words(self):
+        r = search(IDX, "iphone 15 pro max 14")
+        self.assertTrue(any(p["price"] > 14 for p in r))
+
     def test_cheap_prefers_lower_prices(self):
         plain, cheap = search(IDX, "headphones")[:5], search(IDX, "cheap headphones")[:5]
         self.assertLess(sum(p["price"] for p in cheap), sum(p["price"] for p in plain))
@@ -110,7 +197,13 @@ class TestRealCatalog(unittest.TestCase):
     def test_info_queries(self):
         self.assertEqual(info_page("return policy"), "/policies/returns")
         self.assertEqual(info_page("warranty"), "/policies/warranty")
+        self.assertEqual(info_page("sale"), "/pages/promotions")
         self.assertIsNone(info_page("keyboard"))
+
+    def test_info_queries_return_no_products(self):
+        for q in ("shipping", "sale", "return policy"):
+            self.assertEqual(ids(q), [], q)
+            self.assertEqual(search_ids(IDX, q), [], q)
 
     def test_no_inactive_products_anywhere(self):
         self.assertTrue(all(p["status"] == "active" for p in IDX.products.values()))
@@ -118,7 +211,9 @@ class TestRealCatalog(unittest.TestCase):
 
 class TestPowerSyntax(unittest.TestCase):
     def test_and_is_strict(self):
-        for p in search(IDX, "steel AND keyboard"):
+        r = search(IDX, "steel AND keyboard")
+        self.assertTrue(r)
+        for p in r:
             text = " ".join([p["title"], p["product_type"], " ".join(p["tags"])]).lower()
             self.assertIn("steel", text)
             self.assertIn("keyboard", text)
@@ -130,10 +225,12 @@ class TestPowerSyntax(unittest.TestCase):
 
     def test_parentheses_and_price(self):
         r = search(IDX, "(red OR blue) shirt price:20..80")
+        self.assertTrue(r)
         self.assertTrue(all(20 <= p["price"] <= 80 for p in r))
 
     def test_malformed_queries_raise_value_error(self):
-        for q in ("", "(red", "red AND", "price:1.2.3..5", "price:50", ")"):
+        for q in ("", "(red", "red AND", "price:1.2.3..5", "price:50", ")",
+                  "the", "???", "(the)", "price:.."):
             with self.assertRaises(ValueError, msg=q):
                 search(IDX, q)
 

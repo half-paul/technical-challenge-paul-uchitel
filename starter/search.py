@@ -1,14 +1,16 @@
 """Store search.
 
-Ranked retrieval over active products. Every product field is indexed
-(title, product_type, tags, vendor, description) with BM25 and per-field
-weights. Results are ordered by text relevance, nudged by recent sales, with
-sold-out products pushed down.
+Ranked retrieval over active products. Products match on title, product_type,
+tags and vendor; descriptions only add to the score. Scoring is BM25 with
+per-field weights, nudged by recent sales and a boost when the title's main
+noun is a query word, with sold-out products pushed down.
 
-Plain queries are forgiving: words are optional (products matching more of them
-rank first), plurals are folded, common synonyms and typos are handled, and
-phrases like "under 50" or "cheap" become price constraints. Store-info
-queries ("return policy", "warranty") point to a page instead of products.
+Plain queries are forgiving: the query's main noun ("red shoes for women" ->
+shoes) must match, other words are optional (products matching more of them
+rank first). Plurals are folded, common synonyms, typos and run-together words
+are handled, and phrases like "under 50" or "cheap" become price constraints.
+Store-info queries ("return policy", "warranty") return no products: callers
+show the page from info_page() instead.
 
 Power syntax still works and is strict: AND, OR, parentheses, price:lo..hi.
 
@@ -37,7 +39,7 @@ MATCH_FIELDS = ("title", "product_type", "tags", "vendor")
 K1, B = 1.2, 0.75
 
 # Spellings that must become one token before tokenizing ("t-shirt", "t shirt").
-COMPOUNDS = [(re.compile(r"\bt[\s-]?shirts?\b"), "tshirt")]
+COMPOUNDS = [(re.compile(r"\bt[\s-]?shirts?\b", re.I), "tshirt")]
 
 # Stemmed query term -> [(stemmed alternative, weight)]. Applied at query time only.
 SYNONYMS: dict[str, list[tuple[str, float]]] = {
@@ -67,12 +69,16 @@ STOPWORDS = {"a", "an", "the", "for", "with", "of", "to", "in", "on", "and", "or
 
 CHEAP_WORDS = {"cheap", "cheapest", "affordable", "budget", "inexpensive"}
 
+# No bare "max"/"min": model names use them ("iPhone 15 Pro Max 14").
 PRICE_PHRASES = [
-    (re.compile(r"\b(?:under|below|less than|max|undr)\s*\$?(\d+(?:\.\d+)?)\b"), lambda m: f"price:..{m[1]}"),
-    (re.compile(r"\b(?:over|above|more than|min)\s*\$?(\d+(?:\.\d+)?)\b"), lambda m: f"price:{m[1]}.."),
-    (re.compile(r"\bbetween\s*\$?(\d+(?:\.\d+)?)\s*(?:and|-)\s*\$?(\d+(?:\.\d+)?)\b"),
+    (re.compile(r"\b(?:under|below|less than|undr)\s*\$?(\d+(?:\.\d+)?)\b", re.I), lambda m: f"price:..{m[1]}"),
+    (re.compile(r"\b(?:over|above|more than)\s*\$?(\d+(?:\.\d+)?)\b", re.I), lambda m: f"price:{m[1]}.."),
+    (re.compile(r"\bbetween\s*\$?(\d+(?:\.\d+)?)\s*(?:and|-)\s*\$?(\d+(?:\.\d+)?)\b", re.I),
      lambda m: f"price:{m[1]}..{m[2]}"),
 ]
+# A price word left at the end with no amount ("red shoes under", e.g. when an
+# unquoted "$50" was eaten by the shell) is dropped, not searched for.
+DANGLING_PRICE = re.compile(r"\s*\b(?:under|below|less than|undr|over|above|more than|between)\s*\$?\s*$", re.I)
 
 # Store-info queries: the whole query (stopwords removed) must be one of these.
 INFO_PAGES = {
@@ -85,6 +91,7 @@ INFO_PAGES = {
     "order status": "/account/orders", "track my order": "/account/orders", "track order": "/account/orders",
     "gift card balance": "/pages/gift-card-balance",
     "coupon": "/pages/promotions", "discount code": "/pages/promotions",
+    "sale": "/pages/promotions", "clearance": "/pages/promotions",
 }
 
 
@@ -122,7 +129,22 @@ def head_term(title: str) -> str | None:
     "Corner Couch with Storage - Sand" -> couch; "Couch Cover, Navy" -> cover.
     Lets "couch" rank couches above couch covers.
     """
-    words = analyze(HEAD_SPLIT.split(title, maxsplit=1)[0])
+    words = [w for w in analyze(HEAD_SPLIT.split(title, maxsplit=1)[0]) if not w.isdigit()]
+    return words[-1] if words else None
+
+
+# Queries also put sizes after the noun: "shoes size 10".
+QUERY_HEAD_SPLIT = re.compile(HEAD_SPLIT.pattern + r"|\s+size\b", re.I)
+
+
+def query_head(text: str) -> str | None:
+    """The noun a plain query asks for, as a query token.
+
+    "red shoes for women" -> shoes; "shoes size 10" -> shoes; "large desk" -> desk.
+    """
+    segment = QUERY_HEAD_SPLIT.split(text, maxsplit=1)[0]
+    words = [t for w in segment.split() if not w.lower().startswith("price:")
+             for t in tokenize(w) if t not in STOPWORDS and not t.isdigit()]
     return words[-1] if words else None
 
 
@@ -170,7 +192,7 @@ class Index:
         self.all_ids = set(self.products)
         # Typos are corrected against surface words ("shes" -> "shoes"), then stemmed.
         self._vocab = [(t, df) for t, df in raw_df.items() if len(t) >= 3 and not t.isdigit()]
-        self._fixes: dict[str, str | None] = {}
+        self._fixes: dict[str, list[str]] = {}
 
     @staticmethod
     def _text(p: dict, f: str) -> str:
@@ -197,42 +219,69 @@ class Index:
                 score += w * tf * (K1 + 1) / (tf + K1 * norm)
         return idf * score
 
-    def correct(self, tok: str) -> str | None:
-        """Closest known term for an unknown word, preferring common terms.
+    def correct(self, tok: str) -> list[str]:
+        """Closest known terms for an unknown word, most common first.
 
-        Edit distance 1 for short words, 2 for words of 7+ letters.
+        Edit distance 1, or 2 for words of 8+ letters. Every term
+        at the best distance is kept ("lesh" -> leash, mesh) so the other query
+        words decide; at most MAX_FIXES of them.
         """
         if tok in self._fixes:
             return self._fixes[tok]
-        best = None
+        found: list[tuple[int, int, str]] = []
         if len(tok) >= 4 and not tok.isdigit():
-            cap = 1 if len(tok) <= 6 else 2
+            # Distance 2 on shorter words mostly finds other words: printer -> planter.
+            cap = 1 if len(tok) < 8 else 2
             for term, df in self._vocab:
                 d = damerau(tok, term, cap)
-                if d <= cap and (best is None or (d, -df) < (best[0], -best[1])):
-                    best = (d, df, term)
-        self._fixes[tok] = stem(best[2]) if best else None
+                if d <= cap and _plausible_fix(tok, term):
+                    found.append((d, -df, term))
+        best_d = min((d for d, _, _ in found), default=None)
+        fixes: list[str] = []
+        for d, _, term in sorted(found):
+            if d == best_d and stem(term) not in fixes:
+                fixes.append(stem(term))
+        self._fixes[tok] = fixes[:MAX_FIXES]
         return self._fixes[tok]
 
+    def known(self, raw: str) -> str | None:
+        """The indexed term for a correctly spelled word, or None."""
+        s = stem(raw)
+        if s in self.postings or s in SYNONYMS:
+            return s
+        return raw if raw in self.postings else None
+
     def split(self, tok: str) -> list[str] | None:
-        """Split a run-together word ("wirelesskeyboard") into two known terms."""
+        """Split a run-together word ("wirelesskeyboard") into two known terms.
+
+        Both halves must be spelled right, so "sunscreen" doesn't become
+        "sun" + "green". The result then behaves like the spaced query.
+        """
         best = None
         for i in range(2, len(tok) - 1):
-            left, right = self.resolve_word(tok[:i], allow_split=False), self.resolve_word(tok[i:], allow_split=False)
+            left, right = self.known(tok[:i]), self.known(tok[i:])
             if left and right:
                 df = len(self.term(left)) + len(self.term(right))
                 if best is None or df > best[0]:
                     best = (df, [left, right])
         return best[1] if best else None
 
-    def resolve_word(self, raw: str, allow_split: bool = True) -> str | None:
-        """Map a raw query token to an indexed term, or None if hopeless."""
-        s = stem(raw)
-        if s in self.postings or s in SYNONYMS:
-            return s
-        if raw in self.postings:
-            return raw
-        return self.correct(raw)
+    def resolve_word(self, raw: str) -> list[str]:
+        """Map a raw query token to indexed terms: itself, or typo fixes. Empty if hopeless."""
+        term = self.known(raw)
+        return [term] if term else self.correct(raw)
+
+
+MAX_FIXES = 3
+
+
+def _plausible_fix(tok: str, term: str) -> bool:
+    """Reject corrections that usually change the meaning instead of fixing a typo.
+
+    Swapping one letter of a short word makes a different word: nike/bike,
+    stove/store. Transposed letters (sheos/shoes) are still fixed.
+    """
+    return not (len(tok) <= 5 and len(term) == len(tok) and sorted(tok) != sorted(term))
 
 
 # --- query language ----------------------------------------------------------
@@ -259,6 +308,7 @@ class Query:
     strict: bool                  # explicit AND/OR/parentheses were used
     cheap: bool = False
     ranges: list[Range] = field(default_factory=list)
+    head: str | None = None      # plain queries: the token naming what is wanted
 
 
 QTOK = re.compile(r"\(|\)|[^\s()]+")
@@ -273,6 +323,7 @@ def preprocess(query: str) -> tuple[str, bool]:
     q = re.sub(r"\b(under|below|undr)(\d)", r"\1 \2", q, flags=re.I)  # "under50"
     for pat, repl in PRICE_PHRASES:
         q = pat.sub(repl, q)
+    q = DANGLING_PRICE.sub("", q)
     words = q.split()
     cheap = any(w.lower() in CHEAP_WORDS for w in words)
     return " ".join(w for w in words if w.lower() not in CHEAP_WORDS), cheap
@@ -332,6 +383,8 @@ def parse(query: str) -> Query:
                 lo, hi = (round(float(x) * 100) if x else None for x in m.groups())
             except ValueError:
                 raise ValueError(f"bad price range {t!r}") from None
+            if lo is None and hi is None:
+                raise ValueError(f"bad price range {t!r}: give at least one bound")
             return Range(lo, hi)
         if t.lower().startswith("price:"):
             raise ValueError(f"bad price range {t!r}: use price:lo..hi")
@@ -343,11 +396,13 @@ def parse(query: str) -> Query:
     node = parse_or() if toks else None
     if pos != len(toks):
         raise ValueError(f"unexpected {toks[pos]!r}")
+    if node is None and not cheap:
+        raise ValueError("no searchable words in query")
     if not strict:
         ranges = [n for n in _flatten(node) if isinstance(n, Range)]
         terms = [n for n in _flatten(node) if isinstance(n, Term)]
         node = Op("AND", terms) if terms else None
-        return Query(node, False, cheap, ranges)
+        return Query(node, False, cheap, ranges, query_head(text))
     return Query(node, True, cheap)
 
 
@@ -365,12 +420,18 @@ Group = list[tuple[str, float]]  # alternatives for one query word: (term, weigh
 
 def expand(idx: Index, raw: str) -> list[Group]:
     """One query word -> groups of alternative indexed terms (usually one group)."""
-    term = idx.resolve_word(raw)
-    if term is None:
+    terms = idx.resolve_word(raw)
+    if not terms:
         parts = idx.split(raw)
         return [_alts(p) for p in parts] if parts else [[(stem(raw), 1.0)]]
-    weight = 1.0 if term in (stem(raw), raw) else 0.9  # typo-corrected terms weigh a little less
-    return [[(t, w * weight) for t, w in _alts(term)]]
+    exact = terms[0] in (stem(raw), raw)
+    merged: dict[str, float] = {}
+    for i, term in enumerate(terms):
+        # Typo fixes weigh a little less, and less again after the most common one.
+        weight = 1.0 if exact else 0.9 * 0.8 ** i
+        for t, w in _alts(term):
+            merged[t] = max(merged.get(t, 0.0), w * weight)
+    return [list(merged.items())]
 
 
 def _alts(term: str) -> Group:
@@ -425,6 +486,9 @@ def rank(idx: Index, ids: set[int], groups: list[Group], cheap: bool) -> list[in
 
 
 def search_ids(idx: Index, query: str) -> list[int]:
+    """Ranked product ids. Store-info queries return none: call info_page() for those."""
+    if info_page(query):
+        return []
     q = parse(query)
     groups: list[Group] = []
     if q.strict:
@@ -435,10 +499,18 @@ def search_ids(idx: Index, query: str) -> list[int]:
     for r in q.ranges:
         ids &= idx.price_range(r.lo, r.hi)
     words = q.node.kids if q.node else []
+    head_groups: list[Group] = []
     for w in words:
-        groups.extend(expand(idx, w.tok))
+        gs = expand(idx, w.tok)
+        groups.extend(gs)
+        if w.tok == q.head and not head_groups:
+            head_groups = gs[-1:]  # a split word's noun is its second half: white|chair
     if not groups:
         return rank(idx, ids, groups, q.cheap)
+    # The main noun is required: "large desk" never falls back to a large dog bed,
+    # and "air fryer" finds nothing rather than an air duster.
+    if head_groups:
+        ids &= group_docs(idx, head_groups[0])
 
     covers = {pid: sum(1 for g in groups if pid in group_docs(idx, g)) for pid in ids}
     best = max(covers.values(), default=0)
@@ -455,6 +527,7 @@ def load(path: str = os.path.join(HERE, "catalog.json")) -> Index:
 
 
 def search(idx: Index, query: str) -> list[dict]:
+    """Products for a query, best first. See search_ids()."""
     return [idx.products[i] for i in search_ids(idx, query)]
 
 
