@@ -1,6 +1,6 @@
 # Store Search: developer guide
 
-How the product search in `starter/` works, why it works that way, and how to change it safely. Everything here describes the code as of 2026-12-14 (branch `search-extra`, uncommitted changes included). Where something is planned but not built, it is marked **Planned**.
+How the product search in `starter/` works, why it works that way, and how to change it safely. Everything here describes the code as of 2026-12-14 (branch `search-final`). Where something is planned but not built, it is marked **Planned**.
 
 Related files: [README.md](../README.md) is the original brief. [PLAN.md](../PLAN.md) is the decision log and the history of results.
 
