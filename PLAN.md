@@ -52,3 +52,22 @@ Deferred:
 
 ## Progress notes
 
+2026-12-14: steps 1–6 implemented.
+- `starter/baseline_search.py`: frozen copy of the original engine. `starter/eval.py` compares it with the new one (`python3 eval.py --side 40` adds a side-by-side).
+- Results on the June log (403 queries, 22,254 searches), weighted by volume:
+
+  | metric | baseline | new |
+  |---|---|---|
+  | zero-result rate | 17.8% | 0.8% |
+  | top-selling buyable match in top 3 | 28.6% | 49.9% |
+  | draft/archived/sold-out in top 5 | 19.3% | 2.1% |
+  | avg results per query | 4.2 | 25.0 |
+
+- The top-3 proxy is biased toward accessories: the top seller for `keyboard` is Keyboard Cleaning Gel. Before the head-noun boost the proxy read 59.7%, but the rankings were worse by inspection.
+- Added beyond the original plan: a head-noun boost (rank couches above couch covers), descriptions excluded from matching (scored only), and splitting of run-together words (`wirelesskeyboard`).
+- Known failures:
+  - `fan` (no fans in the catalog) still returns 0 results.
+  - `gift for dad` returns only 2 results; intent queries need tags or embeddings.
+  - Hoodies are typed `Tees` by the merchant, so they appear for `black t shirt`.
+  - `new arrivals`, `clearance` and `sale` are not handled.
+
